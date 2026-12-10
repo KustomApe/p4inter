@@ -16,8 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupMainMenu()
         controller.start()
 
-        palette = PalettePanel()
-        palette.orderFrontRegardless()
+        palette = PalettePanel()  // 前回の表示／非表示の状態で復元される
         controller.togglePalette = { [weak self] in self?.palette.toggle() }
 
         NSColorPanel.shared.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 2)
@@ -30,8 +29,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        palette.orderFrontRegardless()
+        palette.setVisible(true)
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        // 終了時は描画モード・黒板・白板をすべて解除しておく
+        controller.setDrawing(false)
+        state.board = .none
     }
 
     // MARK: - ホットキー
@@ -85,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item("スポットライト", #selector(spotlight), key: "s")
         item("すべて消去", #selector(clearAll), key: "x")
         menu.addItem(.separator())
-        item(palette.isVisible ? "パレットを隠す" : "パレットを表示", #selector(togglePalette), key: "p")
+        item("パレットを表示", #selector(togglePalette), key: "p").state = palette.isVisible ? .on : .off
         item("ショートカット一覧…", #selector(showHelp))
         if !HotKeyCenter.shared.failures.isEmpty {
             let warn = NSMenuItem(title: "登録できなかったホットキー: \(HotKeyCenter.shared.failures.joined(separator: " "))", action: nil, keyEquivalent: "")
@@ -123,6 +128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         S スポットライト　M 拡大鏡　Z 範囲ズーム
         1〜8 色　[ ] または - = または ↑↓ 太さ
         F 自動消去 切替　W 白板　B 黒板
+        （白板・黒板は描画モード終了で自動的に解除）
         ⌘Z 元に戻す　⇧⌘Z やり直し
         Delete / X すべて消去　Tab パレット
         Esc 操作キャンセル → ズーム解除 → 描画モード終了

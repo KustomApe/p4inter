@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 常に最前面に浮かぶツールパレット
 final class PalettePanel: NSPanel {
-    private var cancellable: Any?
+    private var cancellables: [Any] = []
 
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 236, height: 520),
@@ -30,13 +30,28 @@ final class PalettePanel: NSPanel {
 
         let state = AppState.shared
         sharingType = state.hidePaletteFromCapture ? .none : .readOnly
-        cancellable = state.$hidePaletteFromCapture.sink { [weak self] hide in
+        cancellables.append(state.$hidePaletteFromCapture.sink { [weak self] hide in
             self?.sharingType = hide ? .none : .readOnly
-        }
+        })
+        // 表示／非表示は AppState.paletteVisible に従う（起動時の状態もここで反映）
+        cancellables.append(state.$paletteVisible.sink { [weak self] visible in
+            guard let self else { return }
+            if visible { self.orderFrontRegardless() } else { self.orderOut(nil) }
+        })
+    }
+
+    func setVisible(_ visible: Bool) {
+        AppState.shared.paletteVisible = visible
     }
 
     func toggle() {
-        if isVisible { orderOut(nil) } else { orderFrontRegardless() }
+        setVisible(!isVisible)
+    }
+
+    /// タイトルバーの閉じるボタンで閉じたときも「非表示」として記録する
+    override func close() {
+        super.close()
+        if AppState.shared.paletteVisible { AppState.shared.paletteVisible = false }
     }
 }
 
@@ -145,6 +160,19 @@ struct PaletteView: View {
 
             Toggle("パレットを録画に映さない", isOn: $state.hidePaletteFromCapture)
                 .font(.caption)
+
+            HStack {
+                Button {
+                    state.paletteVisible = false
+                } label: {
+                    Label("パレットを隠す", systemImage: "eye.slash")
+                }
+                .help("⌃⌥P またはメニューバーのアイコンから再表示できます")
+                Spacer()
+                Text("⌃⌥P で再表示")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .toggleStyle(.checkbox)
         .padding(14)

@@ -184,6 +184,8 @@ final class OverlayController: NSObject {
                 }
                 o.window.ignoresMouseEvents = true
             }
+            // 黒板・白板は画面を覆って下のアプリが見えなくなるため、描画モード終了と同時に解除する
+            state.board = .none
             state.drawing = false
             if let app = previousApp, !app.isTerminated {
                 app.activate()

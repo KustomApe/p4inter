@@ -124,6 +124,10 @@ final class AppState: ObservableObject {
         didSet { defaults.set(Double(lensSize), forKey: "lensSize") }
     }
     @Published var spotlightRadius: CGFloat = 150
+    /// ツールパレットを表示するか（次回起動時にも引き継ぐ）
+    @Published var paletteVisible = true {
+        didSet { defaults.set(paletteVisible, forKey: "paletteVisible") }
+    }
     @Published var hidePaletteFromCapture = true {
         didSet { defaults.set(hidePaletteFromCapture, forKey: "hidePaletteFromCapture") }
     }
@@ -140,6 +144,7 @@ final class AppState: ObservableObject {
         if defaults.object(forKey: "fadeDelay") != nil { fadeDelay = defaults.double(forKey: "fadeDelay") }
         if defaults.object(forKey: "magnification") != nil { magnification = CGFloat(defaults.double(forKey: "magnification")) }
         if defaults.object(forKey: "lensSize") != nil { lensSize = CGFloat(defaults.double(forKey: "lensSize")) }
+        if defaults.object(forKey: "paletteVisible") != nil { paletteVisible = defaults.bool(forKey: "paletteVisible") }
         if defaults.object(forKey: "hidePaletteFromCapture") != nil { hidePaletteFromCapture = defaults.bool(forKey: "hidePaletteFromCapture") }
     }
 
