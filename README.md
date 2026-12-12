@@ -19,6 +19,7 @@
 
 ```bash
 brew tap kustomape/tap git@github.com:KustomApe/homebrew-tap.git
+brew trust kustomape/tap         # Homebrew 7 以降：自分の tap を信頼する
 brew install p4inter
 p4inter                      # 起動（`open $(brew --prefix)/opt/p4inter/P4inter.app` と同じ）
 brew services start p4inter  # ログイン時に自動起動したい場合
