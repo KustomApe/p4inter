@@ -3,8 +3,8 @@ class P4inter < Formula
   homepage "https://github.com/KustomApe/p4inter"
   url "git@github.com:KustomApe/p4inter.git",
       using:    :git,
-      tag:      "v2.0.0",
-      revision: "393b056ac8f8a7328ecc6cc07f5e1dd33d9438ed"
+      tag:      "v__VERSION__",
+      revision: "__REVISION__"
   head "git@github.com:KustomApe/p4inter.git", using: :git, branch: "master"
 
   depends_on "rust" => :build
