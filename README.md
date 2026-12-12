@@ -15,9 +15,23 @@
 - マルチディスプレイ、フルスクリーンアプリの上でも使えます
 - 描画モードを終えても注釈は画面に残り、下のアプリはそのまま操作できます
 
-## ビルドとインストール
+## インストール（Homebrew）
 
-Xcode（コマンドラインツール）が必要です。macOS 13 以降で動作します。
+```bash
+brew tap kustomape/tap git@github.com:KustomApe/homebrew-tap.git
+brew trust kustomape/tap         # Homebrew 7 以降：自分の tap を信頼する
+brew install p4inter
+p4inter                      # 起動（`open $(brew --prefix)/opt/p4inter/P4inter.app` と同じ）
+brew services start p4inter  # ログイン時に自動起動したい場合
+```
+
+リポジトリが非公開のため、GitHub に SSH でアクセスできる必要があります。Homebrew がソースを取得して Rust でビルドします（初回は数分かかります）。
+更新は `brew upgrade p4inter` です。Launchpad や Spotlight から起動したい場合は、
+`ln -sfn "$(brew --prefix)/opt/p4inter/P4inter.app" /Applications/P4inter.app` でリンクを作ってください。
+
+## ソースからビルド
+
+Rust（1.85 以降）と Xcode コマンドラインツールが必要です。macOS 13 以降で動作します。
 
 ```bash
 ./scripts/build-app.sh            # build/P4inter.app を作成
@@ -33,7 +47,7 @@ Xcode（コマンドラインツール）が必要です。macOS 13 以降で動
 映像は拡大表示に使うだけで、保存や送信はしません。
 
 > 開発者証明書がない場合、アプリはアドホック署名でビルドされます。その場合、**再ビルドするたびに権限の再許可が必要**です
-> （設定画面で一度 P4inter を削除してから許可し直してください）。`SIGN_IDENTITY="Apple Development: ..."` を指定するか、
+> （設定画面で一度 P4inter を削除してから許可し直してください）。Homebrew で更新したときも同様です。`SIGN_IDENTITY="Apple Development: ..."` を指定するか、
 > Apple Development 証明書がキーチェーンにあれば自動で使われ、再許可は不要になります。
 
 ## 使い方
@@ -90,14 +104,20 @@ Xcode（コマンドラインツール）が必要です。macOS 13 以降で動
 
 ## 構成
 
+Rust と [objc2](https://github.com/madsmtm/objc2) で AppKit・ScreenCaptureKit を直接呼び出しています。
+
 ```
-Sources/P4inter/
-  main.swift / AppDelegate.swift   起動処理、メニューバー、ホットキーの登録
-  OverlayController.swift          画面ごとの透明オーバーレイ、描画モード、キー操作
-  CanvasView.swift                 描画と入力（筆圧・消しゴム・図形・テキスト・取り消し）
-  Annotation.swift                 注釈のデータと描画
-  ZoomLensViews.swift              範囲ズームと拡大鏡
-  ScreenCapturer.swift             ScreenCaptureKit による画面のライブ取得（自アプリは除外）
-  HotKeys.swift                    グローバルホットキー（Carbon）
-  Palette.swift                    ツールパレット（SwiftUI）
+src/
+  main.rs        起動処理
+  app.rs         アプリのデリゲート、メニューバー、ホットキーの登録、状態変更の通知
+  state.rs       ツール・色・太さなどの共有状態と、設定の保存（UserDefaults）
+  overlay.rs     画面ごとの透明オーバーレイ、描画モード、キー操作
+  canvas.rs      描画と入力（筆圧・消しゴム・図形・テキスト・取り消し）
+  annotation.rs  注釈のデータと描画
+  zoom.rs        範囲ズームと拡大鏡
+  capture.rs     ScreenCaptureKit による画面のライブ取得（自アプリは除外）
+  hotkeys.rs     グローバルホットキー（Carbon）
+  palette.rs     ツールパレット
+packaging/       Info.plist とアイコン
+Formula/         Homebrew formula の原本（tap リポジトリに同じものを置く）
 ```

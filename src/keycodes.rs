@@ -1,0 +1,49 @@
+//! 物理キーのコード（Carbon の kVK_* と同じ値）
+
+#![allow(dead_code)]
+
+pub const A: u16 = 0x00;
+pub const S: u16 = 0x01;
+pub const D: u16 = 0x02;
+pub const F: u16 = 0x03;
+pub const H: u16 = 0x04;
+pub const Z: u16 = 0x06;
+pub const X: u16 = 0x07;
+pub const B: u16 = 0x0B;
+pub const W: u16 = 0x0D;
+pub const E: u16 = 0x0E;
+pub const R: u16 = 0x0F;
+pub const T: u16 = 0x11;
+pub const N1: u16 = 0x12;
+pub const N2: u16 = 0x13;
+pub const N3: u16 = 0x14;
+pub const N4: u16 = 0x15;
+pub const N6: u16 = 0x16;
+pub const N5: u16 = 0x17;
+pub const EQUAL: u16 = 0x18;
+pub const N7: u16 = 0x1A;
+pub const MINUS: u16 = 0x1B;
+pub const N8: u16 = 0x1C;
+pub const RIGHT_BRACKET: u16 = 0x1E;
+pub const O: u16 = 0x1F;
+pub const LEFT_BRACKET: u16 = 0x21;
+pub const P: u16 = 0x23;
+pub const L: u16 = 0x25;
+pub const K: u16 = 0x28;
+pub const M: u16 = 0x2E;
+pub const TAB: u16 = 0x30;
+pub const DELETE: u16 = 0x33;
+pub const ESCAPE: u16 = 0x35;
+pub const KEYPAD_MINUS: u16 = 0x4E;
+pub const KEYPAD_PLUS: u16 = 0x45;
+pub const KEYPAD1: u16 = 0x53;
+pub const KEYPAD2: u16 = 0x54;
+pub const KEYPAD3: u16 = 0x55;
+pub const KEYPAD4: u16 = 0x56;
+pub const KEYPAD5: u16 = 0x57;
+pub const KEYPAD6: u16 = 0x58;
+pub const KEYPAD7: u16 = 0x59;
+pub const KEYPAD8: u16 = 0x5B;
+pub const FORWARD_DELETE: u16 = 0x75;
+pub const DOWN_ARROW: u16 = 0x7D;
+pub const UP_ARROW: u16 = 0x7E;
