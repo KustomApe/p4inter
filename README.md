@@ -102,6 +102,13 @@ Rust（1.85 以降）と Xcode コマンドラインツールが必要です。m
   ただし macOS や録画ソフトによっては映ることがあります。その場合は `⌃⌥P` で隠してください。
 - 注釈・拡大鏡・ズームは通常のウィンドウとして表示されるため、QuickTime・OBS・ScreenFlow などで録画されます。
 
+## リリース
+
+1. `Cargo.toml` の `version` を上げる変更を PR にしてマージする
+2. master で `./scripts/release.sh` を実行する（`--dry-run` で事前確認できます）
+   - ビルドを確認して `v<version>` タグを push し、tap の formula のタグとコミットを更新します
+3. 利用側は `brew update && brew upgrade p4inter` で更新できます
+
 ## 構成
 
 Rust と [objc2](https://github.com/madsmtm/objc2) で AppKit・ScreenCaptureKit を直接呼び出しています。
@@ -119,5 +126,5 @@ src/
   hotkeys.rs     グローバルホットキー（Carbon）
   palette.rs     ツールパレット
 packaging/       Info.plist とアイコン
-Formula/         Homebrew formula の原本（tap リポジトリに同じものを置く）
+packaging/homebrew/p4inter.rb  Homebrew formula のひな形（release.sh が tap に反映）
 ```
