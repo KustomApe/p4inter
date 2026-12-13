@@ -1,11 +1,11 @@
 class P4inter < Formula
   desc "Pen-tablet screen annotation tool for screen recording on macOS"
   homepage "https://github.com/KustomApe/p4inter"
-  url "git@github.com:KustomApe/p4inter.git",
+  url "https://github.com/KustomApe/p4inter.git",
       using:    :git,
       tag:      "v__VERSION__",
       revision: "__REVISION__"
-  head "git@github.com:KustomApe/p4inter.git", using: :git, branch: "master"
+  head "https://github.com/KustomApe/p4inter.git", using: :git, branch: "master"
 
   depends_on "rust" => :build
   depends_on :macos
