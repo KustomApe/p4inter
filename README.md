@@ -18,14 +18,14 @@
 ## インストール（Homebrew）
 
 ```bash
-brew tap kustomape/tap git@github.com:KustomApe/homebrew-tap.git
+brew tap kustomape/tap
 brew trust kustomape/tap         # Homebrew 7 以降：自分の tap を信頼する
 brew install p4inter
 p4inter                      # 起動（`open $(brew --prefix)/opt/p4inter/P4inter.app` と同じ）
 brew services start p4inter  # ログイン時に自動起動したい場合
 ```
 
-リポジトリが非公開のため、GitHub に SSH でアクセスできる必要があります。Homebrew がソースを取得して Rust でビルドします（初回は数分かかります）。
+Homebrew がソースを取得して Rust でビルドします（初回は数分かかります）。
 更新は `brew upgrade p4inter` です。Launchpad や Spotlight から起動したい場合は、
 `ln -sfn "$(brew --prefix)/opt/p4inter/P4inter.app" /Applications/P4inter.app` でリンクを作ってください。
 
@@ -128,3 +128,7 @@ src/
 packaging/       Info.plist とアイコン
 packaging/homebrew/p4inter.rb  Homebrew formula のひな形（release.sh が tap に反映）
 ```
+
+## ライセンス
+
+[MIT](LICENSE)
