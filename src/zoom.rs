@@ -59,9 +59,19 @@ pub struct ZoomIvars {
     anim_to: Cell<CGRect>,
     anim_start: Cell<f64>,
     anim_completion: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// ライブズーム中（下のアプリを操作でき、表示がカーソルに追従する）
+    live: Cell<bool>,
+    /// 画面の端での自動パン用のカーソル位置（ビュー座標）
+    edge_pointer: Cell<Option<CGPoint>>,
+    edge_timer: RefCell<Option<Retained<NSTimer>>>,
+    edge_last: Cell<f64>,
 }
 
 const ANIM_DURATION: f64 = 0.35;
+/// 自動パンが始まる、画面の端からの距離
+const EDGE_MARGIN: f64 = 40.0;
+/// 端に寄せきったときの自動パンの速さ（画面上のポイント/秒）
+const EDGE_SPEED: f64 = 1400.0;
 
 define_class!(
     /// 画面のライブ映像を拡大表示するビュー（注釈の下に配置）
@@ -97,6 +107,10 @@ impl ZoomView {
             anim_to: Cell::new(frame),
             anim_start: Cell::new(0.0),
             anim_completion: RefCell::new(None),
+            live: Cell::new(false),
+            edge_pointer: Cell::new(None),
+            edge_timer: RefCell::new(None),
+            edge_last: Cell::new(0.0),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
@@ -117,6 +131,15 @@ impl ZoomView {
 
     pub fn scale(&self) -> f64 {
         self.ivars().scale.get()
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.active() && self.ivars().live.get()
+    }
+
+    /// ライブズームを通常のズームに切り替える（描画モードに入ったとき）
+    pub fn set_live(&self, live: bool) {
+        self.ivars().live.set(live && self.active());
     }
 
     /// コンテンツ座標 → ビュー座標 の変換
@@ -179,10 +202,29 @@ impl ZoomView {
         let s = (size.width / r.size.width.max(1.0))
             .min(size.height / r.size.height.max(1.0))
             .clamp(1.25, 12.0);
-        let target = self.clamped_visible(pt(mid_x(r), mid_y(r)), s);
+        self.begin(self.clamped_visible(pt(mid_x(r), mid_y(r)), s), false);
+    }
 
+    /// ライブズームを始める。`cursor` の下にある物が、拡大後もカーソルの真下に来る
+    pub fn zoom_in_live(&self, cursor: CGPoint, scale: f64) {
+        if self.active() {
+            return;
+        }
+        self.begin(self.follow_rect(cursor, scale.clamp(1.25, 12.0)), true);
+    }
+
+    /// カーソル位置を不動点にした表示範囲。画面の端へ寄せると、その端まで見える
+    fn follow_rect(&self, cursor: CGPoint, s: f64) -> CGRect {
+        let size = self.size();
+        let (w, h) = (size.width / s, size.height / s);
+        let c = pt(cursor.x.clamp(0.0, size.width), cursor.y.clamp(0.0, size.height));
+        rect(c.x - c.x / s, c.y - c.y / s, w, h)
+    }
+
+    fn begin(&self, target: CGRect, live: bool) {
         let iv = self.ivars();
         iv.active.set(true);
+        iv.live.set(live);
         self.setHidden(false);
         iv.scale.set(1.0);
         iv.origin.set(pt(0.0, 0.0));
@@ -197,10 +239,41 @@ impl ZoomView {
             if !iv.has_frame.get() {
                 iv.has_frame.set(true);
                 if let Some(t) = iv.pending_target.take() {
-                    this.animate(t, None);
+                    let weak = objc2::rc::Weak::from_retained(&this.retain());
+                    this.animate(
+                        t,
+                        Some(Box::new(move || {
+                            if let Some(this) = weak.load() {
+                                this.remember_scale();
+                            }
+                        })),
+                    );
                 }
             }
         });
+    }
+
+    /// ライブズーム中にカーソルが動いたら、表示範囲を追従させる
+    pub fn follow(&self, cursor: CGPoint) {
+        if !self.is_live() {
+            return;
+        }
+        let iv = self.ivars();
+        if let Some(t) = iv.pending_target.get() {
+            iv.pending_target.set(Some(self.follow_rect(cursor, self.size().width / t.size.width)));
+        } else if iv.anim_timer.borrow().is_some() {
+            let to = iv.anim_to.get();
+            iv.anim_to.set(self.follow_rect(cursor, self.size().width / to.size.width));
+        } else {
+            self.set_visible(self.follow_rect(cursor, self.scale()));
+        }
+    }
+
+    /// 次のズームでも同じ倍率を使えるよう覚えておく
+    fn remember_scale(&self) {
+        if self.active() && self.scale() > 1.01 {
+            crate::app::state().set_zoom_scale(self.scale());
+        }
     }
 
     pub fn zoom_out(&self, animated: bool) {
@@ -208,6 +281,8 @@ impl ZoomView {
             return;
         }
         self.ivars().pending_target.set(None);
+        self.ivars().live.set(false);
+        self.set_edge_pointer(None);
         let weak = objc2::rc::Weak::from_retained(&self.retain());
         let finish = move || {
             let Some(this) = weak.load() else { return };
@@ -247,6 +322,7 @@ impl ZoomView {
         self.ivars().scale.set(s);
         self.ivars().origin.set(pt(x, y));
         self.apply_layer();
+        self.remember_scale();
     }
 
     /// ビュー座標での移動量だけ表示範囲をずらす（内容が指に追従する）
@@ -262,6 +338,78 @@ impl ZoomView {
         let y = (o.y - dy / s).max(0.0).min(size.height - h);
         self.ivars().origin.set(pt(x, y));
         self.apply_layer();
+    }
+
+    // ---- 画面の端での自動パン ----
+
+    /// カーソルが画面の端に近づいたら、その方向へ表示範囲を動かし続ける。
+    /// ボタンを押している間やカーソルが画面外のときは `None` を渡す。
+    pub fn set_edge_pointer(&self, p: Option<CGPoint>) {
+        let iv = self.ivars();
+        iv.edge_pointer.set(p);
+        if self.edge_velocity() == (0.0, 0.0) {
+            self.stop_edge_timer();
+            return;
+        }
+        if iv.edge_timer.borrow().is_some() {
+            return;
+        }
+        iv.edge_last.set(CACurrentMediaTime());
+        let weak = objc2::rc::Weak::from_retained(&self.retain());
+        let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+            if let Some(this) = weak.load() {
+                this.edge_step();
+            }
+        });
+        let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(1.0 / 120.0, true, &block) };
+        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+        *iv.edge_timer.borrow_mut() = Some(timer);
+    }
+
+    /// 端への近さに応じた速度（ビュー座標・ポイント/秒）
+    fn edge_velocity(&self) -> (f64, f64) {
+        let Some(p) = self.ivars().edge_pointer.get() else { return (0.0, 0.0) };
+        if !self.active() || self.ivars().live.get() || self.scale() <= 1.01 {
+            return (0.0, 0.0);
+        }
+        let size = self.size();
+        let axis = |v: f64, len: f64| -> f64 {
+            let k = if v < EDGE_MARGIN {
+                -(EDGE_MARGIN - v) / EDGE_MARGIN
+            } else if v > len - EDGE_MARGIN {
+                (v - (len - EDGE_MARGIN)) / EDGE_MARGIN
+            } else {
+                0.0
+            };
+            // 端に寄せるほど加速する
+            k.clamp(-1.0, 1.0).powi(2).copysign(k) * EDGE_SPEED
+        };
+        (axis(p.x, size.width), axis(p.y, size.height))
+    }
+
+    fn edge_step(&self) {
+        let now = CACurrentMediaTime();
+        let dt = (now - self.ivars().edge_last.replace(now)).min(0.05);
+        let (vx, vy) = self.edge_velocity();
+        if (vx, vy) == (0.0, 0.0) {
+            self.stop_edge_timer();
+            return;
+        }
+        if !self.can_adjust() {
+            return; // アニメーション中は待つ
+        }
+        let before = self.ivars().origin.get();
+        self.pan(-vx * dt, -vy * dt);
+        let after = self.ivars().origin.get();
+        if before.x == after.x && before.y == after.y {
+            self.stop_edge_timer(); // これ以上は動かせない
+        }
+    }
+
+    fn stop_edge_timer(&self) {
+        if let Some(t) = self.ivars().edge_timer.borrow_mut().take() {
+            t.invalidate();
+        }
     }
 
     // ---- アニメーション ----

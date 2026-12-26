@@ -415,6 +415,11 @@ impl CanvasView {
 
     fn pointer_did_move(&self) {
         self.update_lens();
+        // ズーム中にカーソルを画面の端へ寄せたら、その方向へ表示を動かす（ボタンを押していない時だけ）
+        if let Some(z) = self.zoom_view().filter(|z| z.active()) {
+            let idle = NSEvent::pressedMouseButtons() == 0;
+            z.set_edge_pointer(self.data().pointer.filter(|_| idle && state().drawing()));
+        }
         if state().tool() == Tool::Spotlight {
             self.redraw();
         }
@@ -450,6 +455,7 @@ impl CanvasView {
             Tool::Pen => format!("pen-{c:?}-{}", st.width()),
             Tool::Highlighter => format!("hl-{c:?}-{}", st.width()),
             Tool::Eraser => format!("eraser-{}", st.eraser_radius()),
+            Tool::Stamp => format!("stamp-{c:?}-{}", st.width()),
             _ => format!("{tool:?}"),
         } + if zoom { "-z" } else { "" };
         if let Some((k, cursor)) = self.ivars().cursor_cache.borrow().as_ref() {
@@ -463,6 +469,9 @@ impl CanvasView {
             Tool::Eraser => dot_cursor(Rgba::WHITE.with_alpha(0.3), st.eraser_radius() * 2.0),
             Tool::Text => NSCursor::IBeamCursor(),
             Tool::Spotlight => NSCursor::arrowCursor(),
+            // レーザーの光点そのものがカーソルの代わり
+            Tool::Laser => blank_cursor(),
+            Tool::Stamp => dot_cursor(c.with_alpha(0.5), stamp_size(st.width()) * 0.35),
             Tool::Zoom if zoom => NSCursor::openHandCursor(),
             _ => NSCursor::crosshairCursor(),
         };
@@ -533,6 +542,13 @@ impl CanvasView {
                 self.data_mut().current = Some(a);
             }
             Tool::Text => self.begin_text(v),
+            Tool::Stamp => {
+                let mut a = Annotation::new(Tool::Stamp, st.color(), st.width() / s, fades);
+                a.start = self.to_content(v);
+                a.stamp = st.stamp();
+                a.stamp_size = stamp_size(st.width()) / s;
+                self.finish(a);
+            }
             Tool::Eraser => {
                 self.data_mut().erased.clear();
                 self.erase(v);
@@ -547,7 +563,7 @@ impl CanvasView {
                     d.zoom_selection = Some(rect(v.x, v.y, 0.0, 0.0));
                 }
             }
-            Tool::Spotlight | Tool::Magnifier => {}
+            Tool::Spotlight | Tool::Magnifier | Tool::Laser => {}
         }
     }
 
@@ -621,7 +637,7 @@ impl CanvasView {
             }
             Tool::Spotlight => self.redraw(),
             Tool::Magnifier => self.update_lens(),
-            Tool::Text => {}
+            Tool::Text | Tool::Stamp | Tool::Laser => {}
         }
     }
 
@@ -668,8 +684,10 @@ impl CanvasView {
                         self.redraw();
                         let b = self.bounds().size;
                         let r = if sel.size.width < 12.0 || sel.size.height < 12.0 {
-                            // クリックのみ：クリック位置を中心に2倍
-                            rect(v.x - b.width / 4.0, v.y - b.height / 4.0, b.width / 2.0, b.height / 2.0)
+                            // クリックのみ：クリック位置を中心に、前回の倍率で拡大
+                            let z = state().zoom_scale();
+                            let (w, h) = (b.width / z, b.height / z);
+                            rect(v.x - w / 2.0, v.y - h / 2.0, w, h)
                         } else {
                             sel
                         };
@@ -1076,6 +1094,18 @@ fn constrained(a: CGPoint, b: CGPoint, tool: Tool, shift: bool) -> CGPoint {
         }
         _ => b,
     }
+}
+
+/// スタンプの大きさ（ズームしていない画面上の大きさ）
+fn stamp_size(width: f64) -> f64 {
+    width * 6.0 + 24.0
+}
+
+/// 何も表示しないカーソル
+fn blank_cursor() -> Retained<NSCursor> {
+    let block = RcBlock::new(|_r: NSRect| -> Bool { Bool::YES });
+    let img = NSImage::imageWithSize_flipped_drawingHandler(CGSize::new(4.0, 4.0), false, &block);
+    NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &img, pt(2.0, 2.0))
 }
 
 /// 太さと色が分かる丸いカーソル

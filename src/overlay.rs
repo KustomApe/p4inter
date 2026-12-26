@@ -14,7 +14,7 @@ use objc2_app_kit::{
     NSEventModifierFlags, NSPointingDeviceType, NSRunningApplication, NSScreen, NSView, NSWindow,
     NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_core_foundation::CGRect;
+use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSNumber, NSObjectProtocol, NSString, NSURL, ns_string};
 
 use crate::app::{self, state};
@@ -22,6 +22,7 @@ use crate::canvas::{self, CanvasView};
 use crate::capture::Capturer;
 use crate::geom::*;
 use crate::keycodes as kc;
+use crate::pointer::{self, PointerView};
 use crate::state::{Board, Change, Tool};
 use crate::zoom::{LensView, ZoomView};
 
@@ -89,6 +90,7 @@ struct ScreenOverlay {
     canvas: Retained<CanvasView>,
     zoom: Retained<ZoomView>,
     lens: Retained<LensView>,
+    pointer: Retained<PointerView>,
     _capturer: Rc<Capturer>,
 }
 
@@ -187,7 +189,8 @@ pub fn rebuild() {
         canvas.setFrame(bounds);
         canvas.setWantsLayer(true);
         let lens = LensView::new(mtm, bounds, capturer.clone());
-        let views: [&NSView; 3] = [&zoom, &canvas, &lens];
+        let pointer = PointerView::new(mtm, bounds);
+        let views: [&NSView; 4] = [&zoom, &canvas, &lens, &pointer];
         for v in views {
             v.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
             root.addSubview(v);
@@ -203,9 +206,11 @@ pub fn rebuild() {
         window.setContentView(Some(&root));
         window.setIgnoresMouseEvents(!drawing);
         window.orderFrontRegardless();
-        list.push(ScreenOverlay { display_id: id, window, canvas, zoom, lens, _capturer: capturer });
+        list.push(ScreenOverlay { display_id: id, window, canvas, zoom, lens, pointer, _capturer: capturer });
     }
+    let pointer_views = list.iter().map(|o| o.pointer.clone()).collect();
     CONTROLLER.with(|c| *c.overlays.borrow_mut() = list);
+    pointer::set_views(pointer_views);
     if drawing {
         focus_overlay_under_mouse();
     }
@@ -215,6 +220,12 @@ fn overlay_under_mouse() -> Option<ScreenOverlay> {
     let p = NSEvent::mouseLocation();
     let list = overlays();
     list.iter().find(|o| contains(o.window.frame(), p)).cloned().or_else(|| list.first().cloned())
+}
+
+/// スクリーン座標 → そのオーバーレイのビュー座標
+fn view_point(o: &ScreenOverlay, p: CGPoint) -> CGPoint {
+    let f = o.window.frame();
+    pt(p.x - f.origin.x, p.y - f.origin.y)
 }
 
 fn overlay_for(canvas: &CanvasView) -> Option<ScreenOverlay> {
@@ -270,6 +281,8 @@ pub fn set_drawing(on: bool) {
         st.set_drawing(true);
         for o in overlays() {
             o.window.setIgnoresMouseEvents(false);
+            // ライブズーム中なら、その表示のまま書き込めるズームに切り替える
+            o.zoom.set_live(false);
         }
         activate_self();
         focus_overlay_under_mouse();
@@ -305,6 +318,7 @@ pub fn set_drawing(on: bool) {
 
 pub fn select(tool: Tool) {
     let st = state();
+    let was_drawing = st.drawing();
     if tool == Tool::Zoom {
         if let Some(z) = overlays().into_iter().find(|o| o.zoom.active()) {
             zoom_out(&z);
@@ -324,6 +338,11 @@ pub fn select(tool: Tool) {
     }
     if tool.creates_annotation() {
         st.last_drawing_tool.set(tool);
+    }
+    // スタンプを選んだ状態でもう一度選ぶと、スタンプの種類が変わる
+    if was_drawing && tool == Tool::Stamp && st.tool() == Tool::Stamp {
+        st.set_stamp(st.stamp().next());
+        return;
     }
     st.set_tool(tool);
 }
@@ -349,8 +368,15 @@ fn refresh_cursors() {
 /// 状態が変わったときに画面へ反映する
 pub fn state_changed(change: Change) {
     match change {
-        Change::Tool => tool_changed(),
-        Change::Color | Change::Width => refresh_cursors(),
+        Change::Tool => {
+            tool_changed();
+            pointer::refresh();
+        }
+        Change::Color | Change::Width => {
+            refresh_cursors();
+            pointer::refresh();
+        }
+        Change::Drawing | Change::Pointer => pointer::refresh(),
         Change::Board | Change::Spotlight => {
             for o in overlays() {
                 o.canvas.redraw();
@@ -387,6 +413,75 @@ fn zoom_out(o: &ScreenOverlay) {
     o.canvas.discard_zoom_annotations();
     o.zoom.zoom_out(true);
     o.canvas.refresh_cursor();
+    pointer::refresh();
+}
+
+fn active_zoom() -> Option<ScreenOverlay> {
+    overlays().into_iter().find(|o| o.zoom.active())
+}
+
+pub fn live_zoom_active() -> bool {
+    overlays().iter().any(|o| o.zoom.is_live())
+}
+
+/// グローバルホットキー用：ライブズームの開始／終了。
+/// ライブズーム中も下のアプリをそのまま操作でき、表示はカーソルに追従する
+pub fn toggle_live_zoom() {
+    if let Some(z) = active_zoom() {
+        zoom_out(&z);
+        return;
+    }
+    start_live_zoom();
+}
+
+fn start_live_zoom() {
+    // ライブズームは下のアプリを操作するためのものなので、描画モードは終える
+    set_drawing(false);
+    let Some(o) = overlay_under_mouse() else { return };
+    o.lens.hide();
+    o.zoom.zoom_in_live(view_point(&o, NSEvent::mouseLocation()), state().zoom_scale());
+    pointer::refresh();
+}
+
+/// グローバルホットキー用：ズームの倍率を変える。ズームしていなければ前回の倍率でズームする
+pub fn zoom_by(factor: f64) {
+    if let Some(o) = active_zoom() {
+        if o.zoom.scale() * factor <= 1.05 {
+            zoom_out(&o);
+        } else {
+            o.zoom.adjust_scale(factor, view_point(&o, NSEvent::mouseLocation()));
+        }
+        return;
+    }
+    if factor <= 1.0 {
+        return;
+    }
+    if !state().drawing() {
+        start_live_zoom();
+        return;
+    }
+    let Some(o) = overlay_under_mouse() else { return };
+    let p = view_point(&o, NSEvent::mouseLocation());
+    let s = state().zoom_scale();
+    let b = o.window.frame().size;
+    let (w, h) = (b.width / s, b.height / s);
+    zoom_in(&o.canvas, rect(p.x - w / 2.0, p.y - h / 2.0, w, h));
+}
+
+/// カーソルが動いたとき（描画モードの外でも呼ばれる）
+pub fn pointer_moved(p: CGPoint) {
+    let list = overlays();
+    let Some(live) = list.iter().find(|o| o.zoom.is_live()) else { return };
+    if contains(live.window.frame(), p) {
+        live.zoom.follow(view_point(live, p));
+        return;
+    }
+    // 別のディスプレイへ移ったら、そちらでライブズームし直す
+    if let Some(other) = list.iter().find(|o| contains(o.window.frame(), p)) {
+        live.zoom.zoom_out(false);
+        other.lens.hide();
+        other.zoom.zoom_in_live(view_point(other, p), state().zoom_scale());
+    }
 }
 
 /// グローバルホットキー用：ズーム中なら解除、そうでなければ範囲ズームツールへ
@@ -408,6 +503,7 @@ fn capture_failed(message: String) {
     if matches!(st.tool(), Tool::Magnifier | Tool::Zoom) {
         st.set_tool(st.last_drawing_tool.get());
     }
+    pointer::refresh();
     if CONTROLLER.with(|c| c.showing_capture_alert.replace(true)) {
         return;
     }
@@ -499,6 +595,8 @@ fn tool_for_key(code: u16) -> Option<Tool> {
         E => Tool::Eraser,
         S => Tool::Spotlight,
         M => Tool::Magnifier,
+        G => Tool::Stamp,
+        V => Tool::Laser,
         Z => Tool::Zoom,
         _ => return None,
     })

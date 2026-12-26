@@ -1,4 +1,4 @@
-//! 画面上の1つの注釈（ストローク・図形・テキスト）。
+//! 画面上の1つの注釈（ストローク・図形・テキスト・スタンプ）。
 //! 座標は「コンテンツ座標」（ズームしていない状態の画面座標, 左下原点）で保持する。
 
 use std::cell::Cell;
@@ -19,7 +19,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSAttributedString, NSAttributedStringKey, NSDictionary, NSString};
 
 use crate::geom::*;
-use crate::state::{Rgba, Tool};
+use crate::state::{Rgba, StampKind, Tool};
 
 #[derive(Clone, Copy, Debug)]
 pub struct StrokePoint {
@@ -43,6 +43,10 @@ pub struct Annotation {
     pub font_size: f64,
     pub text_rect: CGRect,
 
+    /// スタンプの種類（位置は `start`、大きさは `stamp_size`）
+    pub stamp: StampKind,
+    pub stamp_size: f64,
+
     pub finished_at: Cell<Option<f64>>,
 }
 
@@ -59,6 +63,8 @@ impl Annotation {
             text: String::new(),
             font_size: 24.0,
             text_rect: rect(0.0, 0.0, 0.0, 0.0),
+            stamp: StampKind::Check,
+            stamp_size: 48.0,
             finished_at: Cell::new(None),
         }
     }
@@ -87,6 +93,11 @@ impl Annotation {
 
     fn arrow_head_length(&self) -> f64 {
         (self.width * 4.5).max(14.0)
+    }
+
+    fn stamp_rect(&self) -> CGRect {
+        let h = self.stamp_size / 2.0;
+        rect(self.start.x - h, self.start.y - h, self.stamp_size, self.stamp_size)
     }
 
     fn shape_rect(&self) -> CGRect {
@@ -179,6 +190,9 @@ impl Annotation {
         if self.tool == Tool::Text {
             return inset(self.text_rect, -8.0, -8.0);
         }
+        if self.tool == Tool::Stamp {
+            return inset(self.stamp_rect(), -self.stamp_size * 0.15 - 4.0, -self.stamp_size * 0.15 - 4.0);
+        }
         let mut pad = self.max_width() / 2.0 + 3.0;
         if self.tool == Tool::Arrow {
             pad += self.arrow_head_length();
@@ -192,6 +206,9 @@ impl Annotation {
     pub fn hit(&self, p: CGPoint, radius: f64) -> bool {
         if self.tool == Tool::Text {
             return contains(inset(self.text_rect, -radius, -radius), p);
+        }
+        if self.tool == Tool::Stamp {
+            return contains(inset(self.stamp_rect(), -radius, -radius), p);
         }
         if matches!(self.tool, Tool::Pen | Tool::Highlighter) && self.points.len() == 1 {
             return dist(self.points[0].p, p) <= radius + self.max_width() / 2.0;
@@ -284,8 +301,89 @@ impl Annotation {
                 CGContext::stroke_ellipse_in_rect(c, self.shape_rect());
             }
             Tool::Text => self.draw_text(),
+            Tool::Stamp => self.draw_stamp(ctx),
             _ => {}
         }
+    }
+
+    fn draw_stamp(&self, ctx: &CGContext) {
+        let c = Some(ctx);
+        let size = self.stamp_size;
+        let center = self.start;
+        let h = size / 2.0;
+        // 単位正方形 [-1, 1] の座標を実際の位置へ
+        let at = |x: f64, y: f64| pt(center.x + x * h, center.y + y * h);
+        // 影は全体にまとめて付ける（重なった部分が濃くならないように）
+        CGContext::set_shadow_with_color(
+            c,
+            CGSize::new(0.0, -1.5),
+            size * 0.08,
+            Some(&Rgba::BLACK.with_alpha(0.4).cg()),
+        );
+        unsafe { CGContext::begin_transparency_layer(c, None) };
+        match self.stamp {
+            StampKind::Check => {
+                CGContext::set_line_width(c, size * 0.17);
+                let (a, b, e) = (at(-0.72, 0.02), at(-0.22, -0.52), at(0.78, 0.62));
+                CGContext::move_to_point(c, a.x, a.y);
+                CGContext::add_line_to_point(c, b.x, b.y);
+                CGContext::add_line_to_point(c, e.x, e.y);
+                CGContext::stroke_path(c);
+            }
+            StampKind::Cross => {
+                CGContext::set_line_width(c, size * 0.17);
+                for (a, b) in [(at(-0.6, -0.6), at(0.6, 0.6)), (at(-0.6, 0.6), at(0.6, -0.6))] {
+                    CGContext::move_to_point(c, a.x, a.y);
+                    CGContext::add_line_to_point(c, b.x, b.y);
+                }
+                CGContext::stroke_path(c);
+            }
+            StampKind::Star => {
+                for i in 0..10 {
+                    let r = if i % 2 == 0 { 1.0 } else { 0.42 };
+                    let angle = std::f64::consts::FRAC_PI_2 + i as f64 * std::f64::consts::PI / 5.0;
+                    let p = at(angle.cos() * r, angle.sin() * r - 0.08);
+                    if i == 0 {
+                        CGContext::move_to_point(c, p.x, p.y);
+                    } else {
+                        CGContext::add_line_to_point(c, p.x, p.y);
+                    }
+                }
+                CGContext::close_path(c);
+                CGContext::fill_path(c);
+            }
+            StampKind::Heart => {
+                // 2 つの円と、その接線で結んだ下向きの三角形
+                let (lobe_r, lobe_y, lobe_x) = (0.5, 0.32, 0.46);
+                let tip = (0.0, -0.9);
+                let tangent = |cx: f64, outer_sign: f64| -> (f64, f64) {
+                    let (dx, dy) = (tip.0 - cx, tip.1 - lobe_y);
+                    let d = dx.hypot(dy);
+                    let base = dy.atan2(dx);
+                    let a = base + outer_sign * (lobe_r / d).acos();
+                    (cx + lobe_r * a.cos(), lobe_y + lobe_r * a.sin())
+                };
+                for cx in [-lobe_x, lobe_x] {
+                    let o = at(cx - lobe_r, lobe_y - lobe_r);
+                    CGContext::fill_ellipse_in_rect(c, rect(o.x, o.y, lobe_r * size, lobe_r * size));
+                }
+                let l = tangent(-lobe_x, -1.0);
+                let r = tangent(lobe_x, 1.0);
+                let pts = [at(l.0, l.1), at(tip.0, tip.1), at(r.0, r.1), at(lobe_x, lobe_y), at(-lobe_x, lobe_y)];
+                CGContext::move_to_point(c, pts[0].x, pts[0].y);
+                for p in &pts[1..] {
+                    CGContext::add_line_to_point(c, p.x, p.y);
+                }
+                CGContext::close_path(c);
+                CGContext::fill_path(c);
+            }
+            StampKind::Question => {
+                let s = plain_text_string("?", self.color, size * 1.15);
+                let ts = s.size();
+                s.drawAtPoint(pt(center.x - ts.width / 2.0, center.y - ts.height / 2.0));
+            }
+        }
+        CGContext::end_transparency_layer(c);
     }
 
     fn draw_pen(&self, ctx: &CGContext) {
@@ -358,6 +456,18 @@ pub fn text_string(text: &str, color: Rgba, font_size: f64) -> Retained<NSAttrib
             &NSString::from_str(text),
             Some(&attrs),
         )
+    }
+}
+
+/// 影なしの太字の文字列（影は呼び出し側で付ける）
+fn plain_text_string(text: &str, color: Rgba, font_size: f64) -> Retained<NSAttributedString> {
+    let font = bold_font(font_size);
+    let fg = color.ns();
+    unsafe {
+        let keys: [&NSAttributedStringKey; 2] = [NSFontAttributeName, NSForegroundColorAttributeName];
+        let values: [&AnyObject; 2] = [&font, &fg];
+        let attrs = NSDictionary::from_slices(&keys, &values);
+        NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attrs))
     }
 }
 
