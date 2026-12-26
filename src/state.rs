@@ -18,14 +18,16 @@ pub enum Tool {
     Rectangle,
     Ellipse,
     Text,
+    Stamp,
     Eraser,
+    Laser,
     Spotlight,
     Magnifier,
     Zoom,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 11] = [
+    pub const ALL: [Tool; 13] = [
         Tool::Pen,
         Tool::Highlighter,
         Tool::Line,
@@ -33,7 +35,9 @@ impl Tool {
         Tool::Rectangle,
         Tool::Ellipse,
         Tool::Text,
+        Tool::Stamp,
         Tool::Eraser,
+        Tool::Laser,
         Tool::Spotlight,
         Tool::Magnifier,
         Tool::Zoom,
@@ -48,7 +52,9 @@ impl Tool {
             Tool::Rectangle => "四角",
             Tool::Ellipse => "楕円",
             Tool::Text => "テキスト",
+            Tool::Stamp => "スタンプ",
             Tool::Eraser => "消しゴム",
+            Tool::Laser => "レーザーポインター",
             Tool::Spotlight => "スポットライト",
             Tool::Magnifier => "拡大鏡",
             Tool::Zoom => "範囲ズーム",
@@ -65,7 +71,9 @@ impl Tool {
             Tool::Rectangle => "rectangle",
             Tool::Ellipse => "circle",
             Tool::Text => "textformat",
+            Tool::Stamp => "star.fill",
             Tool::Eraser => "eraser",
+            Tool::Laser => "smallcircle.filled.circle",
             Tool::Spotlight => "flashlight.on.fill",
             Tool::Magnifier => "magnifyingglass.circle",
             Tool::Zoom => "plus.magnifyingglass",
@@ -82,7 +90,9 @@ impl Tool {
             Tool::Rectangle => "R",
             Tool::Ellipse => "O",
             Tool::Text => "T",
+            Tool::Stamp => "G",
             Tool::Eraser => "E",
+            Tool::Laser => "V",
             Tool::Spotlight => "S",
             Tool::Magnifier => "M",
             Tool::Zoom => "Z",
@@ -100,7 +110,38 @@ impl Tool {
                 | Tool::Rectangle
                 | Tool::Ellipse
                 | Tool::Text
+                | Tool::Stamp
         )
+    }
+}
+
+/// スタンプの種類（Zoom の注釈スタンプと同じ顔ぶれ）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StampKind {
+    Check,
+    Cross,
+    Star,
+    Heart,
+    Question,
+}
+
+impl StampKind {
+    pub const ALL: [StampKind; 5] =
+        [StampKind::Check, StampKind::Cross, StampKind::Star, StampKind::Heart, StampKind::Question];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            StampKind::Check => "✓",
+            StampKind::Cross => "✕",
+            StampKind::Star => "★",
+            StampKind::Heart => "♥",
+            StampKind::Question => "?",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
     }
 }
 
@@ -203,6 +244,9 @@ pub enum Change {
     Spotlight,
     PaletteVisible,
     HidePaletteFromCapture,
+    Stamp,
+    /// カーソル強調・クリック表示
+    Pointer,
 }
 
 /// アプリ全体で共有する設定・状態（メインスレッド専用）
@@ -220,6 +264,11 @@ pub struct State {
     spotlight_radius: Cell<f64>,
     palette_visible: Cell<bool>,
     hide_palette_from_capture: Cell<bool>,
+    stamp: Cell<StampKind>,
+    cursor_highlight: Cell<bool>,
+    show_clicks: Cell<bool>,
+    /// 範囲ズーム・ライブズームの倍率（前回の倍率を覚えておく）
+    zoom_scale: Cell<f64>,
     /// ズーム後などに戻る、直近の描画ツール
     pub last_drawing_tool: Cell<Tool>,
     /// ペンタブレットの消しゴム側が近接中か
@@ -274,6 +323,10 @@ impl State {
             spotlight_radius: Cell::new(150.0),
             palette_visible: Cell::new(load_bool("paletteVisible", true)),
             hide_palette_from_capture: Cell::new(load_bool("hidePaletteFromCapture", true)),
+            stamp: Cell::new(StampKind::Check),
+            cursor_highlight: Cell::new(load_bool("cursorHighlight", false)),
+            show_clicks: Cell::new(load_bool("showClicks", false)),
+            zoom_scale: Cell::new(load_f64("zoomScale", 2.0).clamp(1.25, 12.0)),
             last_drawing_tool: Cell::new(Tool::Pen),
             tablet_eraser: Cell::new(false),
         }
@@ -317,6 +370,19 @@ impl State {
     }
     pub fn hide_palette_from_capture(&self) -> bool {
         self.hide_palette_from_capture.get()
+    }
+
+    pub fn stamp(&self) -> StampKind {
+        self.stamp.get()
+    }
+    pub fn cursor_highlight(&self) -> bool {
+        self.cursor_highlight.get()
+    }
+    pub fn show_clicks(&self) -> bool {
+        self.show_clicks.get()
+    }
+    pub fn zoom_scale(&self) -> f64 {
+        self.zoom_scale.get()
     }
 
     pub fn eraser_radius(&self) -> f64 {
@@ -407,5 +473,30 @@ impl State {
         self.hide_palette_from_capture.set(v);
         save_bool("hidePaletteFromCapture", v);
         crate::app::notify(Change::HidePaletteFromCapture);
+    }
+
+    pub fn set_stamp(&self, v: StampKind) {
+        self.stamp.set(v);
+        crate::app::notify(Change::Stamp);
+    }
+
+    pub fn set_cursor_highlight(&self, v: bool) {
+        self.cursor_highlight.set(v);
+        save_bool("cursorHighlight", v);
+        crate::app::notify(Change::Pointer);
+    }
+
+    pub fn set_show_clicks(&self, v: bool) {
+        self.show_clicks.set(v);
+        save_bool("showClicks", v);
+        crate::app::notify(Change::Pointer);
+    }
+
+    /// 次のズームで使う倍率を覚える（通知はしない）
+    pub fn set_zoom_scale(&self, v: f64) {
+        let v = v.clamp(1.25, 12.0);
+        if self.zoom_scale.replace(v) != v {
+            save_f64("zoomScale", v);
+        }
     }
 }

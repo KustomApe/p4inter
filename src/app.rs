@@ -114,6 +114,27 @@ define_class!(
             overlay::toggle_zoom_tool();
         }
 
+        #[unsafe(method(liveZoom:))]
+        fn live_zoom(&self, _sender: Option<&AnyObject>) {
+            overlay::toggle_live_zoom();
+        }
+
+        #[unsafe(method(laser:))]
+        fn laser(&self, _sender: Option<&AnyObject>) {
+            toggle_tool(Tool::Laser);
+        }
+
+        #[unsafe(method(cursorHighlight:))]
+        fn cursor_highlight(&self, _sender: Option<&AnyObject>) {
+            toggle_cursor_highlight();
+        }
+
+        #[unsafe(method(showClicks:))]
+        fn show_clicks(&self, _sender: Option<&AnyObject>) {
+            let st = state();
+            st.set_show_clicks(!st.show_clicks());
+        }
+
         #[unsafe(method(magnifier:))]
         fn magnifier(&self, _sender: Option<&AnyObject>) {
             overlay::select(Tool::Magnifier);
@@ -195,8 +216,15 @@ impl AppDelegate {
         let drawing = state().drawing();
         add(if drawing { "描画モードを終了" } else { "描画モードを開始" }, sel!(toggleDrawing:), "d", ctrl_opt);
         add("範囲ズーム", sel!(zoomTool:), "z", ctrl_opt);
+        add("ライブズーム", sel!(liveZoom:), "l", ctrl_opt);
         add("拡大鏡", sel!(magnifier:), "m", ctrl_opt);
         add("スポットライト", sel!(spotlight:), "s", ctrl_opt);
+        add("レーザーポインター", sel!(laser:), "v", ctrl_opt);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
+        let st = state();
+        let on_off = |b: bool| if b { NSControlStateValueOn } else { NSControlStateValueOff };
+        add("カーソルを強調", sel!(cursorHighlight:), "c", ctrl_opt).setState(on_off(st.cursor_highlight()));
+        add("クリックを表示", sel!(showClicks:), "", ctrl_opt).setState(on_off(st.show_clicks()));
         add("すべて消去", sel!(clearAll:), "x", ctrl_opt);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let p = add("パレットを表示", sel!(togglePalette:), "p", ctrl_opt);
@@ -224,10 +252,20 @@ fn register_hot_keys() {
     let mods = CONTROL_KEY | OPTION_KEY;
     hotkeys::register(kc::D, mods, "⌃⌥D", overlay::toggle_drawing);
     hotkeys::register(kc::Z, mods, "⌃⌥Z", overlay::toggle_zoom_tool);
+    hotkeys::register(kc::L, mods, "⌃⌥L", overlay::toggle_live_zoom);
+    hotkeys::register(kc::UP_ARROW, mods, "⌃⌥↑", || overlay::zoom_by(1.25));
+    hotkeys::register(kc::DOWN_ARROW, mods, "⌃⌥↓", || overlay::zoom_by(0.8));
+    hotkeys::register(kc::V, mods, "⌃⌥V", || toggle_tool(Tool::Laser));
+    hotkeys::register(kc::C, mods, "⌃⌥C", toggle_cursor_highlight);
     hotkeys::register(kc::M, mods, "⌃⌥M", || toggle_tool(Tool::Magnifier));
     hotkeys::register(kc::S, mods, "⌃⌥S", || toggle_tool(Tool::Spotlight));
     hotkeys::register(kc::X, mods, "⌃⌥X", overlay::clear_all);
     hotkeys::register(kc::P, mods, "⌃⌥P", palette::toggle);
+}
+
+fn toggle_cursor_highlight() {
+    let st = state();
+    st.set_cursor_highlight(!st.cursor_highlight());
 }
 
 /// そのツールを使用中なら描画モードを終了し、そうでなければ選ぶ
@@ -243,14 +281,20 @@ fn toggle_tool(tool: Tool) {
 const HELP: &str = "【どこでも使えるホットキー】
 ⌃⌥D  描画モード 開始／終了
 ⌃⌥Z  範囲ズーム（ズーム中は解除）
+⌃⌥L  ライブズーム（ズームしたまま下のアプリを操作できる）
+⌃⌥↑ / ⌃⌥↓  ズームの倍率を上げる／下げる
 ⌃⌥M  拡大鏡
 ⌃⌥S  スポットライト
+⌃⌥V  レーザーポインター
+⌃⌥C  カーソルを強調 オン／オフ
 ⌃⌥X  すべて消去
 ⌃⌥P  パレット表示／非表示
 
 【描画モード中のキー】
 P ペン　H 蛍光ペン　L 直線　A 矢印
 R 四角　O 楕円　T テキスト　E 消しゴム
+G スタンプ（もう一度押すと ✓ ✕ ★ ♥ ? を切替）
+V レーザーポインター
 S スポットライト　M 拡大鏡　Z 範囲ズーム
 1〜8 色　[ ] または - = または ↑↓ 太さ
 F 自動消去 切替　W 白板　B 黒板
@@ -264,8 +308,10 @@ Shift＋ドラッグ：直線/矢印は45°刻み、四角/楕円は正方形/�
 ペンの消しゴム側：自動で消しゴム
 拡大鏡：スクロールで倍率、⌥＋スクロールでサイズ
 スポットライト：スクロールで半径
-範囲ズーム：ドラッグで範囲指定（クリックで2倍）
-  ズーム中はスクロール/ピンチで倍率、2本指スクロール/右ドラッグで移動";
+範囲ズーム：ドラッグで範囲指定（クリックで前回の倍率）
+  ズーム中はスクロール/ピンチで倍率、2本指スクロール/右ドラッグで移動
+  カーソルを画面の端に寄せると、その方向へ移動
+ライブズーム：カーソルに追従。⌃⌥D で、その表示のまま書き込み";
 
 #[allow(deprecated)]
 fn show_help(mtm: MainThreadMarker) {

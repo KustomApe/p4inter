@@ -12,6 +12,7 @@ mod hotkeys;
 mod keycodes;
 mod overlay;
 mod palette;
+mod pointer;
 mod state;
 mod zoom;
 
