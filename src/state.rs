@@ -19,6 +19,9 @@ pub enum Tool {
     Ellipse,
     Text,
     Stamp,
+    Counter,
+    Blur,
+    Focus,
     Eraser,
     Laser,
     Spotlight,
@@ -27,7 +30,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 13] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Pen,
         Tool::Highlighter,
         Tool::Line,
@@ -36,6 +39,9 @@ impl Tool {
         Tool::Ellipse,
         Tool::Text,
         Tool::Stamp,
+        Tool::Counter,
+        Tool::Blur,
+        Tool::Focus,
         Tool::Eraser,
         Tool::Laser,
         Tool::Spotlight,
@@ -53,6 +59,9 @@ impl Tool {
             Tool::Ellipse => "楕円",
             Tool::Text => "テキスト",
             Tool::Stamp => "スタンプ",
+            Tool::Counter => "番号付きマーカー",
+            Tool::Blur => "モザイク・ぼかし",
+            Tool::Focus => "範囲の強調",
             Tool::Eraser => "消しゴム",
             Tool::Laser => "レーザーポインター",
             Tool::Spotlight => "スポットライト",
@@ -72,6 +81,9 @@ impl Tool {
             Tool::Ellipse => "circle",
             Tool::Text => "textformat",
             Tool::Stamp => "star.fill",
+            Tool::Counter => "1.circle.fill",
+            Tool::Blur => "checkerboard.rectangle",
+            Tool::Focus => "rectangle.dashed",
             Tool::Eraser => "eraser",
             Tool::Laser => "smallcircle.filled.circle",
             Tool::Spotlight => "flashlight.on.fill",
@@ -91,6 +103,9 @@ impl Tool {
             Tool::Ellipse => "O",
             Tool::Text => "T",
             Tool::Stamp => "G",
+            Tool::Counter => "N",
+            Tool::Blur => "U",
+            Tool::Focus => "D",
             Tool::Eraser => "E",
             Tool::Laser => "V",
             Tool::Spotlight => "S",
@@ -111,6 +126,9 @@ impl Tool {
                 | Tool::Ellipse
                 | Tool::Text
                 | Tool::Stamp
+                | Tool::Counter
+                | Tool::Blur
+                | Tool::Focus
         )
     }
 }
@@ -142,6 +160,31 @@ impl StampKind {
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|k| *k == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
+/// 隠し方（モザイクかぼかしか）
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BlurKind {
+    Mosaic,
+    Blur,
+}
+
+impl BlurKind {
+    pub const ALL: [BlurKind; 2] = [BlurKind::Mosaic, BlurKind::Blur];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            BlurKind::Mosaic => "モザイク",
+            BlurKind::Blur => "ぼかし",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            BlurKind::Mosaic => BlurKind::Blur,
+            BlurKind::Blur => BlurKind::Mosaic,
+        }
     }
 }
 
@@ -245,6 +288,7 @@ pub enum Change {
     PaletteVisible,
     HidePaletteFromCapture,
     Stamp,
+    BlurKind,
     /// カーソル強調・クリック表示
     Pointer,
 }
@@ -265,6 +309,9 @@ pub struct State {
     palette_visible: Cell<bool>,
     hide_palette_from_capture: Cell<bool>,
     stamp: Cell<StampKind>,
+    blur_kind: Cell<BlurKind>,
+    /// ブレイクタイマーの長さ（分）
+    timer_minutes: Cell<f64>,
     cursor_highlight: Cell<bool>,
     show_clicks: Cell<bool>,
     /// 範囲ズーム・ライブズームの倍率（前回の倍率を覚えておく）
@@ -324,6 +371,8 @@ impl State {
             palette_visible: Cell::new(load_bool("paletteVisible", true)),
             hide_palette_from_capture: Cell::new(load_bool("hidePaletteFromCapture", true)),
             stamp: Cell::new(StampKind::Check),
+            blur_kind: Cell::new(if load_bool("blurIsGaussian", false) { BlurKind::Blur } else { BlurKind::Mosaic }),
+            timer_minutes: Cell::new(load_f64("timerMinutes", 10.0).clamp(1.0, 99.0)),
             cursor_highlight: Cell::new(load_bool("cursorHighlight", false)),
             show_clicks: Cell::new(load_bool("showClicks", false)),
             zoom_scale: Cell::new(load_f64("zoomScale", 2.0).clamp(1.25, 12.0)),
@@ -374,6 +423,12 @@ impl State {
 
     pub fn stamp(&self) -> StampKind {
         self.stamp.get()
+    }
+    pub fn blur_kind(&self) -> BlurKind {
+        self.blur_kind.get()
+    }
+    pub fn timer_minutes(&self) -> f64 {
+        self.timer_minutes.get()
     }
     pub fn cursor_highlight(&self) -> bool {
         self.cursor_highlight.get()
@@ -478,6 +533,20 @@ impl State {
     pub fn set_stamp(&self, v: StampKind) {
         self.stamp.set(v);
         crate::app::notify(Change::Stamp);
+    }
+
+    pub fn set_blur_kind(&self, v: BlurKind) {
+        self.blur_kind.set(v);
+        save_bool("blurIsGaussian", v == BlurKind::Blur);
+        crate::app::notify(Change::BlurKind);
+    }
+
+    /// 次のブレイクタイマーの長さを覚える（通知はしない）
+    pub fn set_timer_minutes(&self, v: f64) {
+        let v = v.round().clamp(1.0, 99.0);
+        if self.timer_minutes.replace(v) != v {
+            save_f64("timerMinutes", v);
+        }
     }
 
     pub fn set_cursor_highlight(&self, v: bool) {

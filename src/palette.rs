@@ -19,7 +19,7 @@ use objc2_foundation::{NSArray, NSObjectProtocol, NSRect, NSString, ns_string};
 use crate::app::state;
 use crate::geom::*;
 use crate::overlay::{self, PALETTE_LEVEL};
-use crate::state::{Board, PRESET_COLORS, Rgba, StampKind, Tool};
+use crate::state::{BlurKind, Board, PRESET_COLORS, Rgba, StampKind, Tool};
 
 const WIDTH: f64 = 236.0;
 const PAD: f64 = 14.0;
@@ -131,6 +131,18 @@ define_class!(
             }
         }
 
+        #[unsafe(method(blurKindChanged:))]
+        fn blur_kind_changed(&self, sender: &NSSegmentedControl) {
+            if let Some(k) = BlurKind::ALL.get(sender.selectedSegment() as usize) {
+                state().set_blur_kind(*k);
+            }
+        }
+
+        #[unsafe(method(breakTimer:))]
+        fn break_timer(&self, _sender: Option<&AnyObject>) {
+            crate::timer::toggle();
+        }
+
         #[unsafe(method(cursorHighlightToggled:))]
         fn cursor_highlight_toggled(&self, sender: &NSButton) {
             state().set_cursor_highlight(sender.state() != 0);
@@ -184,6 +196,7 @@ struct Palette {
     fade_label: Retained<NSTextField>,
     board_control: Retained<NSSegmentedControl>,
     stamp_control: Retained<NSSegmentedControl>,
+    blur_control: Retained<NSSegmentedControl>,
     cursor_check: Retained<NSButton>,
     clicks_check: Retained<NSButton>,
     hide_capture_check: Retained<NSButton>,
@@ -213,6 +226,11 @@ fn fade_on() -> bool {
 fn stamp_selected() -> bool {
     let st = state();
     st.drawing() && st.tool() == Tool::Stamp
+}
+
+fn blur_selected() -> bool {
+    let st = state();
+    st.drawing() && st.tool() == Tool::Blur
 }
 
 thread_local! {
@@ -403,11 +421,25 @@ pub fn create(mtm: MainThreadMarker) {
     };
     stamp_control.setToolTip(Some(ns_string!("G を押すたびに切り替わります")));
 
+    let blur_titles: Vec<Retained<NSString>> = BlurKind::ALL.iter().map(|k| NSString::from_str(k.title())).collect();
+    let blur_control = unsafe {
+        NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+            &NSArray::from_retained_slice(&blur_titles),
+            NSSegmentSwitchTracking::SelectOne,
+            Some(t),
+            Some(sel!(blurKindChanged:)),
+            mtm,
+        )
+    };
+    blur_control.setToolTip(Some(ns_string!("U を押すたびに切り替わります。隠すには「画面収録」の権限が必要です")));
+
     let cursor_check = checkbox("カーソルを強調", sel!(cursorHighlightToggled:));
     cursor_check.setToolTip(Some(ns_string!("⌃⌥C")));
     let clicks_check = checkbox("クリックを表示", sel!(showClicksToggled:));
     let live_button = button("ライブズーム", "plus.magnifyingglass", sel!(liveZoom:));
     live_button.setToolTip(Some(ns_string!("⌃⌥L：ズームしたまま下のアプリを操作できます。⌃⌥↑↓ で倍率")));
+    let timer_button = button("タイマー", "timer", sel!(breakTimer:));
+    timer_button.setToolTip(Some(ns_string!("⌃⌥T：ブレイクタイマー。↑↓ で 1 分ずつ調整、Esc で終了")));
 
     let undo_button = button("元に戻す", "arrow.uturn.backward", sel!(undo:));
     let clear_button = button("全消去", "trash", sel!(clearAll:));
@@ -439,6 +471,7 @@ pub fn create(mtm: MainThreadMarker) {
         rows.push(row(34.0, if r == 0 { 8.0 } else { 6.0 }, items));
     }
     rows.push(Row { height: 24.0, gap: 8.0, items: vec![(as_view(&stamp_control), 0.0, INNER)], when: Some(stamp_selected) });
+    rows.push(Row { height: 24.0, gap: 8.0, items: vec![(as_view(&blur_control), 0.0, INNER)], when: Some(blur_selected) });
     rows.push(row(14.0, 12.0, vec![(as_view(&section(mtm, "色")), 0.0, INNER)]));
     let sw_x = (INNER - (8.0 * 24.0 + 7.0 * 2.0)) / 2.0;
     rows.push(row(
@@ -462,7 +495,7 @@ pub fn create(mtm: MainThreadMarker) {
     rows.push(row(14.0, 12.0, vec![(as_view(&section(mtm, "ポインター・ズーム")), 0.0, INNER)]));
     rows.push(row(18.0, 8.0, vec![(as_view(&cursor_check), 0.0, INNER)]));
     rows.push(row(18.0, 6.0, vec![(as_view(&clicks_check), 0.0, INNER)]));
-    rows.push(row(28.0, 8.0, vec![(as_view(&live_button), 0.0, 124.0)]));
+    rows.push(row(28.0, 8.0, vec![(as_view(&live_button), 0.0, 124.0), (as_view(&timer_button), INNER - 76.0, 76.0)]));
     rows.push(row(28.0, 12.0, vec![(as_view(&undo_button), 0.0, 100.0), (as_view(&clear_button), INNER - 88.0, 88.0)]));
     rows.push(row(18.0, 10.0, vec![(as_view(&hide_capture_check), 0.0, INNER)]));
     rows.push(row(28.0, 8.0, vec![(as_view(&hide_button), 0.0, 124.0), (as_view(&hint), 124.0, INNER - 124.0)]));
@@ -490,6 +523,7 @@ pub fn create(mtm: MainThreadMarker) {
         fade_label,
         board_control,
         stamp_control,
+        blur_control,
         cursor_check,
         clicks_check,
         hide_capture_check,
@@ -586,6 +620,8 @@ pub fn refresh() {
         p.hide_capture_check.setState(st.hide_palette_from_capture() as isize);
         let stamp = StampKind::ALL.iter().position(|k| *k == st.stamp()).unwrap_or(0);
         p.stamp_control.setSelectedSegment(stamp as isize);
+        let blur = BlurKind::ALL.iter().position(|k| *k == st.blur_kind()).unwrap_or(0);
+        p.blur_control.setSelectedSegment(blur as isize);
         p.cursor_check.setState(st.cursor_highlight() as isize);
         p.clicks_check.setState(st.show_clicks() as isize);
 

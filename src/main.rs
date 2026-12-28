@@ -5,6 +5,7 @@ compile_error!("P4inter は macOS 専用です");
 
 mod annotation;
 mod app;
+mod blur;
 mod canvas;
 mod capture;
 mod geom;
@@ -14,6 +15,7 @@ mod overlay;
 mod palette;
 mod pointer;
 mod state;
+mod timer;
 mod zoom;
 
 use objc2::MainThreadMarker;

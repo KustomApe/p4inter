@@ -19,7 +19,7 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSAttributedString, NSAttributedStringKey, NSDictionary, NSString};
 
 use crate::geom::*;
-use crate::state::{Rgba, StampKind, Tool};
+use crate::state::{BlurKind, Rgba, StampKind, Tool};
 
 #[derive(Clone, Copy, Debug)]
 pub struct StrokePoint {
@@ -47,6 +47,11 @@ pub struct Annotation {
     pub stamp: StampKind,
     pub stamp_size: f64,
 
+    /// 番号付きマーカーの番号（位置は `start`、直径は `stamp_size`）
+    pub number: u32,
+    /// モザイク・ぼかしの種類（範囲は `start`〜`end`）
+    pub blur: BlurKind,
+
     pub finished_at: Cell<Option<f64>>,
 }
 
@@ -65,6 +70,8 @@ impl Annotation {
             text_rect: rect(0.0, 0.0, 0.0, 0.0),
             stamp: StampKind::Check,
             stamp_size: 48.0,
+            number: 1,
+            blur: BlurKind::Mosaic,
             finished_at: Cell::new(None),
         }
     }
@@ -100,7 +107,8 @@ impl Annotation {
         rect(self.start.x - h, self.start.y - h, self.stamp_size, self.stamp_size)
     }
 
-    fn shape_rect(&self) -> CGRect {
+    /// 四角・楕円・モザイク・強調の範囲
+    pub fn shape_rect(&self) -> CGRect {
         rect_from(self.start, self.end)
     }
 
@@ -174,7 +182,9 @@ impl Annotation {
                     CGMutablePath::move_to_point(Some(&path), ptr::null(), self.start.x, self.start.y);
                     CGMutablePath::add_line_to_point(Some(&path), ptr::null(), self.end.x, self.end.y);
                 }
-                Tool::Rectangle => CGMutablePath::add_rect(Some(&path), ptr::null(), self.shape_rect()),
+                Tool::Rectangle | Tool::Blur | Tool::Focus => {
+                    CGMutablePath::add_rect(Some(&path), ptr::null(), self.shape_rect())
+                }
                 Tool::Ellipse => {
                     CGMutablePath::add_ellipse_in_rect(Some(&path), ptr::null(), self.shape_rect())
                 }
@@ -190,8 +200,15 @@ impl Annotation {
         if self.tool == Tool::Text {
             return inset(self.text_rect, -8.0, -8.0);
         }
-        if self.tool == Tool::Stamp {
+        if matches!(self.tool, Tool::Stamp | Tool::Counter) {
             return inset(self.stamp_rect(), -self.stamp_size * 0.15 - 4.0, -self.stamp_size * 0.15 - 4.0);
+        }
+        if self.tool == Tool::Blur {
+            return inset(self.shape_rect(), -4.0, -4.0);
+        }
+        if self.tool == Tool::Focus {
+            // 範囲の外側の画面全体を暗くするので、どこを描き直すときにも関わる
+            return rect(-1.0e6, -1.0e6, 2.0e6, 2.0e6);
         }
         let mut pad = self.max_width() / 2.0 + 3.0;
         if self.tool == Tool::Arrow {
@@ -210,6 +227,13 @@ impl Annotation {
         if self.tool == Tool::Stamp {
             return contains(inset(self.stamp_rect(), -radius, -radius), p);
         }
+        if self.tool == Tool::Counter {
+            return dist(self.start, p) <= self.stamp_size / 2.0 + radius;
+        }
+        if self.tool == Tool::Blur {
+            return contains(inset(self.shape_rect(), -radius, -radius), p);
+        }
+        // 強調範囲は枠の線で判定する（範囲の中に書いた線を消すときに巻き込まないように）
         if matches!(self.tool, Tool::Pen | Tool::Highlighter) && self.points.len() == 1 {
             return dist(self.points[0].p, p) <= radius + self.max_width() / 2.0;
         }
@@ -302,6 +326,8 @@ impl Annotation {
             }
             Tool::Text => self.draw_text(),
             Tool::Stamp => self.draw_stamp(ctx),
+            Tool::Counter => self.draw_counter(ctx),
+            // モザイクと強調はキャンバスがまとめて描く
             _ => {}
         }
     }
@@ -383,6 +409,33 @@ impl Annotation {
                 s.drawAtPoint(pt(center.x - ts.width / 2.0, center.y - ts.height / 2.0));
             }
         }
+        CGContext::end_transparency_layer(c);
+    }
+
+    fn draw_counter(&self, ctx: &CGContext) {
+        let c = Some(ctx);
+        let d = self.stamp_size;
+        let circle = rect(self.start.x - d / 2.0, self.start.y - d / 2.0, d, d);
+        let col = self.color;
+        // 明るい色の上では文字を黒にする
+        let light = 0.299 * col.r + 0.587 * col.g + 0.114 * col.b > 0.72;
+        let ink = if light { Rgba::new(0.1, 0.1, 0.1, 1.0) } else { Rgba::WHITE };
+        CGContext::set_shadow_with_color(c, CGSize::new(0.0, -1.5), d * 0.08, Some(&Rgba::BLACK.with_alpha(0.4).cg()));
+        unsafe { CGContext::begin_transparency_layer(c, None) };
+        CGContext::fill_ellipse_in_rect(c, circle);
+        let border = (d * 0.07).max(1.5);
+        CGContext::set_stroke_color_with_color(c, Some(&if light { Rgba::BLACK.with_alpha(0.55) } else { Rgba::WHITE }.cg()));
+        CGContext::set_line_width(c, border);
+        CGContext::stroke_ellipse_in_rect(c, inset(circle, border / 2.0, border / 2.0));
+        let text = self.number.to_string();
+        let ratio = match text.chars().count() {
+            1 => 0.6,
+            2 => 0.48,
+            _ => 0.36,
+        };
+        let s = plain_text_string(&text, ink, d * ratio);
+        let ts = s.size();
+        s.drawAtPoint(pt(self.start.x - ts.width / 2.0, self.start.y - ts.height / 2.0));
         CGContext::end_transparency_layer(c);
     }
 

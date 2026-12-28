@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSTrackingAreaOptions, NSView,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGContext, CGMutablePath};
+use objc2_core_graphics::{CGBlendMode, CGContext, CGMutablePath};
 use objc2_foundation::{
     NSAttributedString, NSAttributedStringKey, NSDictionary, NSNotification, NSObjectProtocol,
     NSRect, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
@@ -24,6 +24,7 @@ use objc2_quartz_core::CACurrentMediaTime;
 
 use crate::annotation::{Annotation, StrokePoint, bold_font, text_size, text_string};
 use crate::app::state;
+use crate::blur::{BlurItem, BlurView};
 use crate::geom::*;
 use crate::overlay;
 use crate::state::{Rgba, Tool};
@@ -57,6 +58,7 @@ struct CanvasData {
 
 pub struct CanvasIvars {
     zoom: RefCell<Option<Retained<ZoomView>>>,
+    blur: RefCell<Option<Retained<BlurView>>>,
     lens: RefCell<Option<Retained<LensView>>>,
     data: RefCell<CanvasData>,
     text_field: RefCell<Option<Retained<NSTextField>>>,
@@ -249,6 +251,7 @@ impl CanvasView {
     pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(CanvasIvars {
             zoom: RefCell::new(None),
+            blur: RefCell::new(None),
             lens: RefCell::new(None),
             data: RefCell::new(CanvasData {
                 annotations: Vec::new(),
@@ -273,8 +276,9 @@ impl CanvasView {
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
 
-    pub fn attach(&self, zoom: &ZoomView, lens: &LensView) {
+    pub fn attach(&self, zoom: &ZoomView, blur: &BlurView, lens: &LensView) {
         *self.ivars().zoom.borrow_mut() = Some(zoom.retain());
+        *self.ivars().blur.borrow_mut() = Some(blur.retain());
         *self.ivars().lens.borrow_mut() = Some(lens.retain());
     }
 
@@ -288,6 +292,10 @@ impl CanvasView {
 
     fn zoom_view(&self) -> Option<Retained<ZoomView>> {
         self.ivars().zoom.borrow().clone()
+    }
+
+    fn blur_view(&self) -> Option<Retained<BlurView>> {
+        self.ivars().blur.borrow().clone()
     }
 
     fn lens_view(&self) -> Option<Retained<LensView>> {
@@ -339,6 +347,46 @@ impl CanvasView {
         let delay = st.fade_delay();
         let t = self.content_transform();
         let d = self.data();
+        let all = || d.annotations.iter().map(|a| &**a).chain(d.zoom_annotations.iter().map(|a| &**a));
+        let opacity = |a: &Annotation| if d.current.as_ref().is_some_and(|c| std::ptr::eq(c, a)) { 1.0 } else { a.opacity(now, delay) };
+
+        // モザイク・ぼかし（別のビューに表示する）
+        if let Some(blur) = self.blur_view() {
+            let items: Vec<BlurItem> = all()
+                .chain(d.current.iter())
+                .filter(|a| a.tool == Tool::Blur)
+                .map(|a| BlurItem { rect: a.shape_rect(), kind: a.blur, opacity: opacity(a) })
+                .collect();
+            blur.sync(&items, t);
+        }
+
+        // 範囲の強調：範囲の外側を暗くする
+        let focus: Vec<(CGRect, f64)> = all()
+            .chain(d.current.iter())
+            .filter(|a| a.tool == Tool::Focus)
+            .map(|a| (t.apply_rect(a.shape_rect()), opacity(a)))
+            .filter(|(_, o)| *o > 0.0)
+            .collect();
+        if !focus.is_empty() {
+            let o = focus.iter().map(|(_, o)| *o).fold(0.0, f64::max);
+            CGContext::save_g_state(c);
+            unsafe { CGContext::begin_transparency_layer(c, None) };
+            CGContext::set_fill_color_with_color(c, Some(&Rgba::BLACK.with_alpha(0.62 * o).cg()));
+            CGContext::fill_rect(c, self.bounds());
+            CGContext::set_blend_mode(c, CGBlendMode::Clear);
+            for (r, _) in &focus {
+                CGContext::fill_rect(c, *r);
+            }
+            CGContext::set_blend_mode(c, CGBlendMode::Normal);
+            for (r, o) in &focus {
+                CGContext::set_stroke_color_with_color(c, Some(&Rgba::WHITE.with_alpha(0.55 * o).cg()));
+                CGContext::set_line_width(c, 1.5);
+                CGContext::stroke_rect(c, inset(*r, -0.75, -0.75));
+            }
+            CGContext::end_transparency_layer(c);
+            CGContext::restore_g_state(c);
+        }
+
         CGContext::save_g_state(c);
         CGContext::concat_ctm(c, t.affine());
         for a in d.annotations.iter().chain(d.zoom_annotations.iter()) {
@@ -456,6 +504,7 @@ impl CanvasView {
             Tool::Highlighter => format!("hl-{c:?}-{}", st.width()),
             Tool::Eraser => format!("eraser-{}", st.eraser_radius()),
             Tool::Stamp => format!("stamp-{c:?}-{}", st.width()),
+            Tool::Counter => format!("counter-{c:?}-{}", st.width()),
             _ => format!("{tool:?}"),
         } + if zoom { "-z" } else { "" };
         if let Some((k, cursor)) = self.ivars().cursor_cache.borrow().as_ref() {
@@ -472,6 +521,7 @@ impl CanvasView {
             // レーザーの光点そのものがカーソルの代わり
             Tool::Laser => blank_cursor(),
             Tool::Stamp => dot_cursor(c.with_alpha(0.5), stamp_size(st.width()) * 0.35),
+            Tool::Counter => dot_cursor(c.with_alpha(0.5), counter_size(st.width()) * 0.5),
             Tool::Zoom if zoom => NSCursor::openHandCursor(),
             _ => NSCursor::crosshairCursor(),
         };
@@ -535,10 +585,11 @@ impl CanvasView {
                 self.data_mut().current = Some(a);
                 self.invalidate_content(b);
             }
-            Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse => {
+            Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse | Tool::Blur | Tool::Focus => {
                 let mut a = Annotation::new(tool, st.color(), st.width() / s, fades);
                 a.start = self.to_content(v);
                 a.end = a.start;
+                a.blur = st.blur_kind();
                 self.data_mut().current = Some(a);
             }
             Tool::Text => self.begin_text(v),
@@ -547,6 +598,13 @@ impl CanvasView {
                 a.start = self.to_content(v);
                 a.stamp = st.stamp();
                 a.stamp_size = stamp_size(st.width()) / s;
+                self.finish(a);
+            }
+            Tool::Counter => {
+                let mut a = Annotation::new(Tool::Counter, st.color(), st.width() / s, fades);
+                a.start = self.to_content(v);
+                a.number = overlay::next_counter_number();
+                a.stamp_size = counter_size(st.width()) / s;
                 self.finish(a);
             }
             Tool::Eraser => {
@@ -606,7 +664,7 @@ impl CanvasView {
                 };
                 self.invalidate_content(dirty);
             }
-            Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse => {
+            Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse | Tool::Blur | Tool::Focus => {
                 let shift = event.modifierFlags().contains(NSEventModifierFlags::Shift);
                 let p = self.to_content(v);
                 let dirty = {
@@ -637,7 +695,7 @@ impl CanvasView {
             }
             Tool::Spotlight => self.redraw(),
             Tool::Magnifier => self.update_lens(),
-            Tool::Text | Tool::Stamp | Tool::Laser => {}
+            Tool::Text | Tool::Stamp | Tool::Counter | Tool::Laser => {}
         }
     }
 
@@ -655,7 +713,7 @@ impl CanvasView {
                     self.finish(a);
                 }
             }
-            Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse => {
+            Tool::Line | Tool::Arrow | Tool::Rectangle | Tool::Ellipse | Tool::Blur | Tool::Focus => {
                 let a = self.data_mut().current.take();
                 if let Some(a) = a {
                     if dist(a.start, a.end) * self.zoom_scale() < 3.0 {
@@ -940,6 +998,18 @@ impl CanvasView {
         false
     }
 
+    /// この画面にある番号付きマーカーの、いちばん大きい番号
+    pub fn max_counter_number(&self) -> u32 {
+        let d = self.data();
+        d.annotations
+            .iter()
+            .chain(d.zoom_annotations.iter())
+            .filter(|a| a.tool == Tool::Counter)
+            .map(|a| a.number)
+            .max()
+            .unwrap_or(0)
+    }
+
     // ---- フェード ----
 
     fn any_fades(&self) -> bool {
@@ -1088,7 +1158,7 @@ fn constrained(a: CGPoint, b: CGPoint, tool: Tool, shift: bool) -> CGPoint {
             let len = dx.hypot(dy);
             pt(a.x + snapped.cos() * len, a.y + snapped.sin() * len)
         }
-        Tool::Rectangle | Tool::Ellipse => {
+        Tool::Rectangle | Tool::Ellipse | Tool::Blur | Tool::Focus => {
             let m = dx.abs().max(dy.abs());
             pt(a.x + if dx < 0.0 { -m } else { m }, a.y + if dy < 0.0 { -m } else { m })
         }
@@ -1099,6 +1169,11 @@ fn constrained(a: CGPoint, b: CGPoint, tool: Tool, shift: bool) -> CGPoint {
 /// スタンプの大きさ（ズームしていない画面上の大きさ）
 fn stamp_size(width: f64) -> f64 {
     width * 6.0 + 24.0
+}
+
+/// 番号付きマーカーの直径（ズームしていない画面上の大きさ）
+fn counter_size(width: f64) -> f64 {
+    width * 3.0 + 26.0
 }
 
 /// 何も表示しないカーソル
