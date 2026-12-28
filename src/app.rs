@@ -16,6 +16,7 @@ use crate::hotkeys::{self, CONTROL_KEY, OPTION_KEY};
 use crate::keycodes as kc;
 use crate::overlay::{self, ALERT_LEVEL};
 use crate::palette;
+use crate::timer;
 use crate::state::{Change, State, Tool};
 
 thread_local! {
@@ -124,6 +125,11 @@ define_class!(
             toggle_tool(Tool::Laser);
         }
 
+        #[unsafe(method(breakTimer:))]
+        fn break_timer(&self, _sender: Option<&AnyObject>) {
+            timer::toggle();
+        }
+
         #[unsafe(method(cursorHighlight:))]
         fn cursor_highlight(&self, _sender: Option<&AnyObject>) {
             toggle_cursor_highlight();
@@ -220,6 +226,7 @@ impl AppDelegate {
         add("拡大鏡", sel!(magnifier:), "m", ctrl_opt);
         add("スポットライト", sel!(spotlight:), "s", ctrl_opt);
         add("レーザーポインター", sel!(laser:), "v", ctrl_opt);
+        add(if timer::active() { "ブレイクタイマーを終了" } else { "ブレイクタイマー" }, sel!(breakTimer:), "t", ctrl_opt);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let st = state();
         let on_off = |b: bool| if b { NSControlStateValueOn } else { NSControlStateValueOff };
@@ -261,6 +268,7 @@ fn register_hot_keys() {
     hotkeys::register(kc::S, mods, "⌃⌥S", || toggle_tool(Tool::Spotlight));
     hotkeys::register(kc::X, mods, "⌃⌥X", overlay::clear_all);
     hotkeys::register(kc::P, mods, "⌃⌥P", palette::toggle);
+    hotkeys::register(kc::T, mods, "⌃⌥T", timer::toggle);
 }
 
 fn toggle_cursor_highlight() {
@@ -287,6 +295,7 @@ const HELP: &str = "【どこでも使えるホットキー】
 ⌃⌥S  スポットライト
 ⌃⌥V  レーザーポインター
 ⌃⌥C  カーソルを強調 オン／オフ
+⌃⌥T  ブレイクタイマー（↑↓ で1分ずつ調整、Space 一時停止、R 最初から、Esc 終了）
 ⌃⌥X  すべて消去
 ⌃⌥P  パレット表示／非表示
 
@@ -294,6 +303,9 @@ const HELP: &str = "【どこでも使えるホットキー】
 P ペン　H 蛍光ペン　L 直線　A 矢印
 R 四角　O 楕円　T テキスト　E 消しゴム
 G スタンプ（もう一度押すと ✓ ✕ ★ ♥ ? を切替）
+N 番号付きマーカー（①②③… の順に置く）
+U モザイク（もう一度押すと ぼかし に切替）
+D 範囲の強調（ドラッグした範囲の外を暗くする）
 V レーザーポインター
 S スポットライト　M 拡大鏡　Z 範囲ズーム
 1〜8 色　[ ] または - = または ↑↓ 太さ
@@ -304,7 +316,7 @@ Delete / X すべて消去　Tab パレット
 Esc 操作キャンセル → ズーム解除 → 描画モード終了
 
 【マウス・ペン】
-Shift＋ドラッグ：直線/矢印は45°刻み、四角/楕円は正方形/正円
+Shift＋ドラッグ：直線/矢印は45°刻み、四角/楕円/モザイク/強調は正方形/正円
 ペンの消しゴム側：自動で消しゴム
 拡大鏡：スクロールで倍率、⌥＋スクロールでサイズ
 スポットライト：スクロールで半径

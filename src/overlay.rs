@@ -18,6 +18,7 @@ use objc2_core_foundation::{CGPoint, CGRect};
 use objc2_foundation::{NSNumber, NSObjectProtocol, NSString, NSURL, ns_string};
 
 use crate::app::{self, state};
+use crate::blur::BlurView;
 use crate::canvas::{self, CanvasView};
 use crate::capture::Capturer;
 use crate::geom::*;
@@ -54,7 +55,7 @@ define_class!(
 );
 
 impl OverlayWindow {
-    fn new(mtm: MainThreadMarker, screen: &NSScreen) -> Retained<Self> {
+    pub fn new(mtm: MainThreadMarker, screen: &NSScreen) -> Retained<Self> {
         let frame = screen.frame();
         let this = Self::alloc(mtm).set_ivars(());
         let this: Retained<Self> = unsafe {
@@ -89,6 +90,7 @@ struct ScreenOverlay {
     window: Retained<OverlayWindow>,
     canvas: Retained<CanvasView>,
     zoom: Retained<ZoomView>,
+    blur: Retained<BlurView>,
     lens: Retained<LensView>,
     pointer: Retained<PointerView>,
     _capturer: Rc<Capturer>,
@@ -162,6 +164,7 @@ pub fn rebuild() {
         o.zoom.zoom_out(false);
         o.canvas.discard_zoom_annotations();
         o.lens.hide();
+        o.blur.sync(&[], ZoomTransform::IDENTITY);
         o.window.orderOut(None);
         o.canvas.removeFromSuperview();
         saved.push((o.display_id, o.canvas));
@@ -181,6 +184,7 @@ pub fn rebuild() {
         capturer.set_on_error(Rc::new(capture_failed));
 
         let zoom = ZoomView::new(mtm, bounds, capturer.clone());
+        let blur = BlurView::new(mtm, bounds, capturer.clone());
         let canvas = saved
             .iter()
             .find(|(d, _)| *d == id)
@@ -190,12 +194,12 @@ pub fn rebuild() {
         canvas.setWantsLayer(true);
         let lens = LensView::new(mtm, bounds, capturer.clone());
         let pointer = PointerView::new(mtm, bounds);
-        let views: [&NSView; 4] = [&zoom, &canvas, &lens, &pointer];
+        let views: [&NSView; 5] = [&zoom, &blur, &canvas, &lens, &pointer];
         for v in views {
             v.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
             root.addSubview(v);
         }
-        canvas.attach(&zoom, &lens);
+        canvas.attach(&zoom, &blur, &lens);
         let weak = objc2::rc::Weak::from_retained(&canvas);
         zoom.set_on_change(move || {
             if let Some(c) = weak.load() {
@@ -204,9 +208,10 @@ pub fn rebuild() {
         });
 
         window.setContentView(Some(&root));
+        canvas.redraw(); // 引き継いだモザイクを新しいビューに反映する
         window.setIgnoresMouseEvents(!drawing);
         window.orderFrontRegardless();
-        list.push(ScreenOverlay { display_id: id, window, canvas, zoom, lens, pointer, _capturer: capturer });
+        list.push(ScreenOverlay { display_id: id, window, canvas, zoom, blur, lens, pointer, _capturer: capturer });
     }
     let pointer_views = list.iter().map(|o| o.pointer.clone()).collect();
     CONTROLLER.with(|c| *c.overlays.borrow_mut() = list);
@@ -272,6 +277,10 @@ pub fn set_drawing(on: bool) {
         return;
     }
     if on {
+        // ブレイクタイマーを表示中なら閉じて、タイマーの前に使っていたアプリを戻り先にする
+        if let Some(prev) = crate::timer::dismiss() {
+            CONTROLLER.with(|c| *c.previous_app.borrow_mut() = Some(prev));
+        }
         let front = NSWorkspace::sharedWorkspace().frontmostApplication();
         if let Some(front) = front {
             if front.processIdentifier() != std::process::id() as i32 {
@@ -344,7 +353,17 @@ pub fn select(tool: Tool) {
         st.set_stamp(st.stamp().next());
         return;
     }
+    // モザイクも同様に、もう一度選ぶとぼかしに切り替わる
+    if was_drawing && tool == Tool::Blur && st.tool() == Tool::Blur {
+        st.set_blur_kind(st.blur_kind().next());
+        return;
+    }
     st.set_tool(tool);
+}
+
+/// 次に置く番号付きマーカーの番号（すべての画面を通して続き番号にする）
+pub fn next_counter_number() -> u32 {
+    overlays().iter().map(|o| o.canvas.max_counter_number()).max().unwrap_or(0) + 1
 }
 
 fn tool_changed() {
@@ -496,6 +515,7 @@ pub fn toggle_zoom_tool() {
 fn capture_failed(message: String) {
     for o in overlays() {
         o.lens.hide();
+        o.blur.capture_failed();
         o.zoom.zoom_out(false);
         o.canvas.discard_zoom_annotations();
     }
@@ -598,6 +618,9 @@ fn tool_for_key(code: u16) -> Option<Tool> {
         G => Tool::Stamp,
         V => Tool::Laser,
         Z => Tool::Zoom,
+        N => Tool::Counter,
+        U => Tool::Blur,
+        D => Tool::Focus,
         _ => return None,
     })
 }
